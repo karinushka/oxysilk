@@ -69,19 +69,10 @@ HID_MAPPING = {
     "070043": "KEY_F10",
     "070044": "KEY_F11",
     "070045": "KEY_F12",
-    "070046": "KEY_SYSRQ",
-    "070047": "KEY_SCROLLLOCK",
-    "070048": "KEY_PAUSE",
-    "070049": "KEY_INSERT",
-    "07004A": "KEY_HOME",
-    "07004B": "KEY_PAGEUP",
-    "07004C": "KEY_DELETE",
-    "07004D": "KEY_END",
-    "07004E": "KEY_PAGEDOWN",
-    "07004F": "KEY_RIGHT",
-    "070050": "KEY_LEFT",
-    "070051": "KEY_DOWN",
     "070052": "KEY_UP",
+    "070051": "KEY_DOWN",
+    "070050": "KEY_LEFT",
+    "07004F": "KEY_RIGHT",
     "0700E0": "KEY_LEFTCTRL",
     "0700E1": "KEY_LEFTSHIFT",
     "0700E2": "KEY_LEFTALT",
@@ -92,27 +83,64 @@ HID_MAPPING = {
     "0700E7": "KEY_RIGHTMETA",
 }
 
+# Orbweaver Physical Layout
+PHYSICAL_LAYOUT = [
+    ["KEY_GRAVE", "KEY_1", "KEY_2", "KEY_3", "KEY_4"],
+    ["KEY_TAB", "KEY_Q", "KEY_W", "KEY_E", "KEY_R"],
+    ["KEY_CAPSLOCK", "KEY_A", "KEY_S", "KEY_D", "KEY_F"],
+    ["KEY_LEFTSHIFT", "KEY_Z", "KEY_X", "KEY_C", "KEY_V"],
+    ["KEY_LEFTALT", "KEY_SPACE"],
+    ["KEY_UP", "KEY_DOWN", "KEY_LEFT", "KEY_RIGHT"]
+]
+
+# Flattened list for easy check
+ALL_KEYS = [k for row in PHYSICAL_LAYOUT for k in row]
+
 # Orbweaver Dpad mapping
 DPAD_MAPPING = {
     "UP": "KEY_UP",
     "DOWN": "KEY_DOWN",
     "LEFT": "KEY_LEFT",
     "RIGHT": "KEY_RIGHT",
-    "UL": "KEY_UP", # Simplification
-    "UR": "KEY_UP", # Simplification
-    "LL": "KEY_DOWN", # Simplification
-    "LR": "KEY_DOWN", # Simplification
+    "UL": "KEY_UP",
+    "UR": "KEY_UP",
+    "LL": "KEY_DOWN",
+    "LR": "KEY_DOWN",
 }
 
 def write_toml(config, file_path):
     with open(file_path, "w") as f:
         f.write("# Converted from Razer Synapse XML Profile\n\n")
-        for layer_id, mappings in sorted(config["layers"].items(), key=lambda x: int(x[0])):
-            if not mappings:
+        
+        # Sort layers by ID
+        for layer_id in sorted(config["layers"].keys(), key=int):
+            mappings = config["layers"][layer_id]
+            if not mappings and layer_id != "0":
                 continue
+            
             f.write(f"[layers.{layer_id}]\n")
-            for k, v in sorted(mappings.items()):
-                f.write(f'{k} = "{v}"\n')
+            
+            for row in PHYSICAL_LAYOUT:
+                found_in_row = False
+                for physical_key in row:
+                    target = mappings.get(physical_key)
+                    
+                    if layer_id == "0":
+                        # For layer 0, show everything. Comment out if identity or unmapped.
+                        if target and target != physical_key:
+                            f.write(f'{physical_key} = "{target}"\n')
+                        else:
+                            # Show as commented template
+                            f.write(f'# {physical_key} = "{physical_key}"\n')
+                        found_in_row = True
+                    else:
+                        # For secondary layers, only show non-identity mappings
+                        if target and target != physical_key:
+                            f.write(f'{physical_key} = "{target}"\n')
+                            found_in_row = True
+                
+                if found_in_row:
+                    f.write("\n")
             f.write("\n")
 
 def convert_xml_to_toml(xml_path):
@@ -123,105 +151,70 @@ def convert_xml_to_toml(xml_path):
         return
 
     root = tree.getroot()
-
     profile_name_elem = root.find(".//ProfileName")
-    profile_name = profile_name_elem.text if profile_name_elem is not None else None
+    profile_name = profile_name_elem.text if profile_name_elem is not None else os.path.splitext(os.path.basename(xml_path))[0]
     
-    if not profile_name:
-        profile_name = os.path.splitext(os.path.basename(xml_path))[0]
-    
-    # Sanitize filename
-    toml_filename = "".join([c for c in profile_name if c.isalnum() or c in (' ', '.', '_')]).strip()
-    toml_filename = toml_filename.replace(' ', '_') + ".toml"
+    toml_filename = "".join([c for c in profile_name if c.isalnum() or c in (' ', '.', '_')]).strip().replace(' ', '_') + ".toml"
 
     config = {"layers": {}}
 
     keymaps = root.findall(".//Keymap/KeymapItem")
     for keymap in keymaps:
         index_elem = keymap.find("KeymapIndex")
-        if index_elem is None:
-            continue
-        index = int(index_elem.text) - 1 # 0-indexed for TOML
+        if index_elem is None: continue
+        index = int(index_elem.text) - 1
         layer_mappings = {}
 
         # Keys
-        for key in keymap.findall(".//KeyList/Key"):
-            physical_hid = key.get("id")
+        for key_node in keymap.findall(".//KeyList/Key"):
+            physical_hid = key_node.get("id")
             physical_name = HID_MAPPING.get(physical_hid)
-            if not physical_name:
-                continue
+            if not physical_name: continue
             
-            assignment = key.find("Assignment")
-            if assignment is None:
-                continue
+            assignment = key_node.find("Assignment")
+            if assignment is None: continue
             
             assign_id = assignment.get("id")
             if assign_id == "SINGLEKEY":
                 hid_elem = assignment.find("HID")
                 if hid_elem is not None:
-                    target_hid = hid_elem.text
-                    target_name = HID_MAPPING.get(target_hid)
-                    if target_name and (index == 0 or target_name != physical_name):
+                    target_name = HID_MAPPING.get(hid_elem.text)
+                    if target_name and target_name != physical_name:
                         layer_mappings[physical_name] = target_name
             elif assign_id == "KEYMAP":
-                target_idx_elem = assignment.find("KeymapIndex")
-                if target_idx_elem is not None:
-                    target_index = int(target_idx_elem.text) - 1
-                    # Only add if it's not a redundant layer switch or we're on layer 0
-                    if index == 0 or target_index != index:
-                        layer_mappings[physical_name] = f"LAYER_{target_index}"
+                target_idx = int(assignment.find("KeymapIndex").text) - 1
+                if target_idx != index:
+                    layer_mappings[physical_name] = f"LAYER_{target_idx}"
             elif assign_id == "MACRO":
-                uuid_elem = assignment.find('UUID')
-                uuid = uuid_elem.text if uuid_elem is not None else "UNKNOWN"
+                uuid = assignment.find('UUID').text if assignment.find('UUID') is not None else "UNKNOWN"
                 layer_mappings[physical_name] = f"TODO: MACRO {uuid}"
-            elif assign_id == "DEFAULT":
-                pass 
-            else:
+            elif assign_id != "DEFAULT":
                 layer_mappings[physical_name] = f"TODO: {assign_id}"
 
         # Dpad
         for dpad_list in ["DpadButtonsList", "DpadDirectionalList"]:
             for dpad in keymap.findall(f".//{dpad_list}/Dpad"):
-                dpad_id = dpad.get("id")
-                physical_name = DPAD_MAPPING.get(dpad_id)
-                if not physical_name:
-                    continue
+                physical_name = DPAD_MAPPING.get(dpad.get("id"))
+                if not physical_name: continue
 
                 assignment = dpad.find("Assignment")
-                if assignment is None:
-                    continue
+                if assignment is None: continue
 
                 assign_id = assignment.get("id")
                 if assign_id == "SINGLEKEY":
-                    hid_elem = assignment.find("HID")
-                    if hid_elem is not None:
-                        target_hid = hid_elem.text
-                        target_name = HID_MAPPING.get(target_hid)
-                        if target_name and (index == 0 or target_name != physical_name):
-                            layer_mappings[physical_name] = target_name
+                    target_name = HID_MAPPING.get(assignment.find("HID").text)
+                    if target_name and target_name != physical_name:
+                        layer_mappings[physical_name] = target_name
                 elif assign_id == "KEYMAP":
-                    target_idx_elem = assignment.find("KeymapIndex")
-                    if target_idx_elem is not None:
-                        target_index = int(target_idx_elem.text) - 1
-                        # Avoid adding redundant layer switches for DPAD in secondary layers
-                        if index == 0:
-                            layer_mappings[physical_name] = f"LAYER_{target_index}"
-                        elif target_index != index:
-                            # Check if this is a "real" assignment or just Synapse padding
-                            # In secondary layers, Synapse often maps Dpad to self or other layers
-                            # We'll skip it if it's the ONLY type of mapping in this layer
-                            layer_mappings[physical_name] = f"LAYER_{target_index}"
+                    # USER REQUEST: Ignore layer switching on d-pad
+                    pass
+                elif assign_id == "MACRO":
+                    uuid = assignment.find('UUID').text if assignment.find('UUID') is not None else "UNKNOWN"
+                    layer_mappings[physical_name] = f"TODO: MACRO {uuid}"
             
-        # Heuristic: If a secondary layer ONLY contains LAYER_X assignments on DPAD keys,
-        # it's likely Synapse padding/default state and we skip it.
-        if index > 0:
-            is_redundant = True
-            for k, v in layer_mappings.items():
-                if not (k in DPAD_MAPPING.values() and v.startswith("LAYER_")):
-                    is_redundant = False
-                    break
-            if is_redundant:
-                layer_mappings = {}
+        # Prune redundant secondary layers
+        if index > 0 and all(v.startswith("LAYER_") for v in layer_mappings.values()):
+            layer_mappings = {}
 
         if layer_mappings or index == 0:
             config["layers"][str(index)] = layer_mappings
@@ -235,9 +228,7 @@ if __name__ == "__main__":
         sys.exit(1)
     
     for arg in sys.argv[1:]:
-        if os.path.isfile(arg):
-            convert_xml_to_toml(arg)
+        if os.path.isfile(arg): convert_xml_to_toml(arg)
         elif os.path.isdir(arg):
             for f in os.listdir(arg):
-                if f.endswith(".xml"):
-                    convert_xml_to_toml(os.path.join(arg, f))
+                if f.endswith(".xml"): convert_xml_to_toml(os.path.join(arg, f))
