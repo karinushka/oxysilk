@@ -55,7 +55,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Load configuration
     let config_path = cli.config;
-    let config = config::Config::load(&config_path);
+    let absolute_config_path = Path::new(&config_path).canonicalize()?;
+    let config = config::Config::load(&absolute_config_path);
     let mappings = config.resolve_mappings();
     println!("Loaded {} layers from {}.", mappings.len(), config_path);
     let shared_mappings: Arc<RwLock<HashMap<u8, HashMap<KeyCode, Action>>>> =
@@ -63,27 +64,35 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Setup hot-reloading
     let shared_mappings_for_watcher = Arc::clone(&shared_mappings);
-    let config_path_for_watcher = config_path.clone();
+    let config_path_for_watcher = absolute_config_path.clone();
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
             Ok(event) => {
-                if event.kind.is_modify() {
-                    println!(
-                        "Configuration change detected in {}. Reloading...",
-                        config_path_for_watcher
-                    );
-                    let new_config = config::Config::load(&config_path_for_watcher);
-                    let new_mappings = new_config.resolve_mappings();
-                    let layer_count = new_mappings.len();
-                    if let Ok(mut mappings) = shared_mappings_for_watcher.write() {
-                        *mappings = new_mappings;
-                        println!("Configuration reloaded. {} layers active.", layer_count);
+                if event.paths.iter().any(|p| p == &config_path_for_watcher) {
+                    // Some editors use atomic saves (Rename or Create)
+                    if event.kind.is_modify() || event.kind.is_create() {
+                        println!(
+                            "Configuration change detected in {}. Reloading...",
+                            config_path_for_watcher.display()
+                        );
+                        let new_config = config::Config::load(&config_path_for_watcher);
+                        let new_mappings = new_config.resolve_mappings();
+                        let layer_count = new_mappings.len();
+                        if let Ok(mut mappings) = shared_mappings_for_watcher.write() {
+                            *mappings = new_mappings;
+                            println!("Configuration reloaded. {} layers active.", layer_count);
+                        }
                     }
                 }
             }
             Err(e) => println!("Watcher error: {:?}", e),
         })?;
-    watcher.watch(Path::new(&config_path), RecursiveMode::NonRecursive)?;
+
+    let config_parent = absolute_config_path
+        .parent()
+        .ok_or("Failed to get config directory")?;
+    watcher.watch(config_parent, RecursiveMode::NonRecursive)?;
+
 
     // Setup signal handling
     let running = Arc::new(AtomicBool::new(true));
